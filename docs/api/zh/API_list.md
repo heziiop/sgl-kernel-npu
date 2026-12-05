@@ -88,6 +88,7 @@
 | [kv_quant_sparse_attn_sharedkv](operators/attention/kv_quant_sparse_attn_sharedkv.md) | `ascendc`, `torch_native` |
 | [kv_quant_sparse_attn_sharedkv_metadata_host](operators/attention/kv_quant_sparse_attn_sharedkv_metadata_host.md) | `host`, `torch_native` |
 | [kv_quant_sparse_flash_attention](operators/attention/kv_quant_sparse_flash_attention.md) | `ascendc`、`torch_native` |
+| [kv_quant_dual_bank_sparse_flash_attention](operators/attention/kv_quant_dual_bank_sparse_flash_attention.md) | `ascendc`, `torch_native` |
 | [sparse_attn_sharedkv](operators/attention/sparse_attn_sharedkv.md) | `ascendc`, `torch_native` |
 | [sparse_flash_attention](operators/attention/sparse_flash_attention.md) | `ascendc`、`cce`、`torch_native` |
 | [looplm_dual_bank_sparse_attention](operators/attention/looplm_dual_bank_sparse_attention.md) | `cce`、`torch_native` |

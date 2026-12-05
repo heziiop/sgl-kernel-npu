@@ -22,6 +22,9 @@ from .fused_infer_attention_score import (
 )
 from .gqa_share_sparse_decode import gqa_share_sparse_decode
 from .kda import chunk_kda_fwd
+from .kv_quant_dual_bank_sparse_flash_attention import (
+    kv_quant_dual_bank_sparse_flash_attention,
+)
 from .kv_quant_sparse_attn_sharedkv import kv_quant_sparse_attn_sharedkv
 from .kv_quant_sparse_attn_sharedkv_metadata import (
     kv_quant_sparse_attn_sharedkv_metadata_host,
@@ -89,6 +92,7 @@ __all__ = [
     "gqa_share_sparse_decode",
     "kv_quant_sparse_attn_sharedkv",
     "kv_quant_sparse_attn_sharedkv_metadata_host",
+    "kv_quant_dual_bank_sparse_flash_attention",
     "kv_quant_sparse_flash_attention",
     "kv_quant_sparse_flash_attention_torch_npu",
     "build_loop_window_indices",

@@ -209,6 +209,9 @@ struct RunInfo {
     bool isSoftmaxLseEnable;                                                \
     bool rsvd1;                                                             \
     uint32_t sparseBlockCount;                                              \
+    uint32_t maxBlockNumPerBatch2;                                          \
+    uint32_t poolPages1;                                                    \
+    uint32_t poolPages2;                                                    \
     uint32_t actualSeqLenSize;   /* 用户输入的actualseq的长度 */    \
     uint32_t actualSeqLenKVSize; /* 用户输入的actualseq_kv的长度 */ \
     /* service mm1 mm2 pageAttention */                                     \
@@ -239,6 +242,9 @@ struct RunInfo {
     uint32_t isActualSeqLengthsNull : 1;   \
     uint32_t isActualSeqLengthsKVNull : 1; \
     uint32_t sparseBlockCount;             \
+    uint32_t maxBlockNumPerBatch2;         \
+    uint32_t poolPages1;                   \
+    uint32_t poolPages2;                   \
     float softmaxScale;                    \
     uint32_t cmpRatio : 9;                 \
     uint32_t dSizeRope : 11;               \
