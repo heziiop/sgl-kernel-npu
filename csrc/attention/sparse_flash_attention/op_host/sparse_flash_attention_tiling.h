@@ -35,6 +35,9 @@ constexpr uint32_t ACT_SEQ_LEN_Q_INPUT_INDEX = 5;
 constexpr uint32_t ACT_SEQ_LEN_KV_INPUT_INDEX = 6;
 constexpr uint32_t QUERY_ROPE_INPUT_INDEX = 7;
 constexpr uint32_t KEY_ROPE_INPUT_INDEX = 8;
+constexpr uint32_t KEY2_INPUT_INDEX = 9;
+constexpr uint32_t SPARSE_INDICES2_INPUT_INDEX = 10;
+constexpr uint32_t BLOCK_TABLE2_INPUT_INDEX = 11;
 // Outputs Index
 constexpr uint32_t OUTPUT_INDEX = 0;
 constexpr uint32_t SOFTMAXMAX_INDEX = 1;
@@ -115,6 +118,9 @@ struct SFAParaInfo {
     SFAOptionalParaInfo actualSeqLengths = {nullptr, nullptr};
     SFAOptionalParaInfo queryRope = {nullptr, nullptr};
     SFAOptionalParaInfo keyRope = {nullptr, nullptr};
+    SFAOptionalParaInfo key2 = {nullptr, nullptr};
+    SFAOptionalParaInfo sparseIndices2 = {nullptr, nullptr};
+    SFAOptionalParaInfo blockTable2 = {nullptr, nullptr};
     SFARequiredParaInfo attenOut = {nullptr, nullptr};
     SFARequiredParaInfo softmaxMax = {nullptr, nullptr};
     SFARequiredParaInfo softmaxSum = {nullptr, nullptr};
@@ -159,6 +165,9 @@ TILING_DATA_FIELD_DEF(uint32_t, isActualLenDimsKVNull)
 // Encodes layout/template/split dispatch and input dtype for the single mixed kernel.
 TILING_DATA_FIELD_DEF(uint32_t, dispatchKey)
 TILING_DATA_FIELD_DEF(uint32_t, packedKvBytes)
+TILING_DATA_FIELD_DEF(uint32_t, maxBlockNumPerBatch2)
+TILING_DATA_FIELD_DEF(uint32_t, poolPages1)
+TILING_DATA_FIELD_DEF(uint32_t, poolPages2)
 END_TILING_DATA_DEF
 REGISTER_TILING_DATA_CLASS(SparseFlashAttentionBaseParamsMlaOp, SparseFlashAttentionBaseParamsMla)
 
@@ -247,6 +256,8 @@ struct SFATilingInfo {
     uint32_t l2CacheOffFlag = 0;
     int64_t sparseBlockSize = 0;
     int64_t sparseBlockCount = 0;
+    uint32_t maxBlockNumPerBatch2 = 0;
+    uint32_t poolPages2 = 0;
 
     bool pageAttentionFlag = false;
     int64_t blockSize = 0;

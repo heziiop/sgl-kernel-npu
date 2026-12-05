@@ -313,6 +313,9 @@ void SFAMlaTiling::FillTilingBaseParamsMla()
                                    ? sfaInfo_->opParamInfo.key.shape->GetStorageShape().GetDim(3)
                                    : 0;
     tilingData_.baseParams.set_packedKvBytes(static_cast<uint32_t>(packedKvBytes));
+    tilingData_.baseParams.set_maxBlockNumPerBatch2(sfaInfo_->maxBlockNumPerBatch2);
+    tilingData_.baseParams.set_poolPages1(sfaInfo_->totalBlockNum);
+    tilingData_.baseParams.set_poolPages2(sfaInfo_->poolPages2);
     tilingData_.baseParams.set_seqSize(sfaInfo_->s2Size);
     tilingData_.baseParams.set_qSeqSize(sfaInfo_->s1Size);
     tilingData_.baseParams.set_blockSize(sfaInfo_->blockSize);
@@ -326,7 +329,8 @@ void SFAMlaTiling::FillTilingBaseParamsMla()
     tilingData_.baseParams.set_preTokens(sfaInfo_->preTokens);
     tilingData_.baseParams.set_nextTokens(sfaInfo_->nextTokens);
     tilingData_.baseParams.set_sparseBlockSize(sfaInfo_->sparseBlockSize);
-    tilingData_.baseParams.set_sparseBlockCount(sfaInfo_->sparseBlockCount);
+    tilingData_.baseParams.set_sparseBlockCount(sfaInfo_->poolPages2 != 0 ? kSfaDualBankCapacity
+                                                                          : sfaInfo_->sparseBlockCount);
     tilingData_.baseParams.set_attentionMode(sfaInfo_->attentionMode);
     tilingData_.baseParams.set_returnSoftmaxLse(sfaInfo_->returnSoftmaxLse);
     tilingData_.baseParams.set_isActualLenDimsNull(sfaInfo_->actualQSeqLenFlag ? 0U : 1U);
@@ -1558,6 +1562,12 @@ void SFAInfoParser::GetOptionalInputParaInfo()
     opParamInfo_.queryRope.desc = context_->GetOptionalInputDesc(QUERY_ROPE_INPUT_INDEX);
     opParamInfo_.keyRope.tensor = context_->GetOptionalInputTensor(KEY_ROPE_INPUT_INDEX);
     opParamInfo_.keyRope.desc = context_->GetOptionalInputDesc(KEY_ROPE_INPUT_INDEX);
+    opParamInfo_.key2.tensor = context_->GetOptionalInputTensor(KEY2_INPUT_INDEX);
+    opParamInfo_.key2.desc = context_->GetOptionalInputDesc(KEY2_INPUT_INDEX);
+    opParamInfo_.sparseIndices2.tensor = context_->GetOptionalInputTensor(SPARSE_INDICES2_INPUT_INDEX);
+    opParamInfo_.sparseIndices2.desc = context_->GetOptionalInputDesc(SPARSE_INDICES2_INPUT_INDEX);
+    opParamInfo_.blockTable2.tensor = context_->GetOptionalInputTensor(BLOCK_TABLE2_INPUT_INDEX);
+    opParamInfo_.blockTable2.desc = context_->GetOptionalInputDesc(BLOCK_TABLE2_INPUT_INDEX);
 }
 
 void SFAInfoParser::GetInputParaInfo()
@@ -1756,7 +1766,35 @@ ge::graphStatus SFAInfoParser::GetBlockSize()
 ge::graphStatus SFAInfoParser::GetSparseBlockCount()
 {
     sparseBlockCount_ = GetAxisNum(sparseIndicesShape_, SFAAxis::K, qLayout_);
-
+    const auto &pool = opParamInfo_.key2;
+    const auto &indices = opParamInfo_.sparseIndices2;
+    const auto &table = opParamInfo_.blockTable2;
+    if (!pool.tensor && !indices.tensor && !table.tensor) {
+        return ge::GRAPH_SUCCESS;
+    }
+    if (!isA5_ || inputKvType_ != ge::DT_UINT8 || inputQType_ != ge::DT_BF16 || n1Size_ != 64 || n2Size_ != 1 ||
+        qLayout_ != SFALayout::TND || kvLayout_ != SFALayout::PA_BSND || *opParamInfo_.sparseMode != 0 ||
+        *opParamInfo_.sparseBlockSize != 1 || !opParamInfo_.actualSeqLengthsQ.tensor ||
+        !opParamInfo_.actualSeqLengths.tensor || !pool.tensor || !indices.tensor || !table.tensor || !pool.desc ||
+        !indices.desc || !table.desc || pool.desc->GetDataType() != ge::DT_UINT8 ||
+        indices.desc->GetDataType() != ge::DT_INT32 || table.desc->GetDataType() != ge::DT_INT32) {
+        OP_LOGE(opName_, "Dual-bank SFA requires both UINT8 packed banks and their INT32 indices and tables on A5.");
+        return ge::GRAPH_FAILED;
+    }
+    const auto &poolShape = pool.tensor->GetStorageShape();
+    const auto &indicesShape = indices.tensor->GetStorageShape();
+    const auto &tableShape = table.tensor->GetStorageShape();
+    // Sign-tagged physical rows must fit in int32. Table offsets use int64 on device.
+    const int64_t rowLimit = std::numeric_limits<int32_t>::max();
+    if (blockSize_ <= 0 || keyShape_.GetDim(0) <= 0 || keyShape_.GetDim(0) > rowLimit / blockSize_ ||
+        poolShape.GetDimNum() != 4 || poolShape.GetDim(0) <= 0 || poolShape.GetDim(0) > rowLimit / blockSize_ ||
+        poolShape.GetDim(1) != blockSize_ || poolShape.GetDim(2) != 1 || poolShape.GetDim(3) != keyShape_.GetDim(3) ||
+        sparseBlockCount_ != kSfaDualBankTopK || indicesShape.GetDimNum() != 3 || indicesShape.GetDim(0) != qTSize_ ||
+        indicesShape.GetDim(1) != 1 || indicesShape.GetDim(2) != kSfaDualBankWindow || tableShape.GetDimNum() != 2 ||
+        tableShape.GetDim(0) != bSize_ || tableShape.GetDim(1) <= 0 || tableShape.GetDim(1) > rowLimit) {
+        OP_LOGE(opName_, "Dual-bank SFA expects matching PA_BSND record layouts and top-2048/window-128 indices.");
+        return ge::GRAPH_FAILED;
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1914,6 +1952,12 @@ void SFAInfoParser::GenerateInfo(SFATilingInfo &sfaInfo)
     sfaInfo.l2CacheSize = l2CacheSize_;
 
     sfaInfo.totalBlockNum = opParamInfo_.key.shape->GetStorageShape().GetDim(0);
+    if (opParamInfo_.key2.tensor != nullptr) {
+        sfaInfo.poolPages2 = opParamInfo_.key2.tensor->GetStorageShape().GetDim(0);
+    }
+    if (opParamInfo_.blockTable2.tensor != nullptr) {
+        sfaInfo.maxBlockNumPerBatch2 = opParamInfo_.blockTable2.tensor->GetStorageShape().GetDim(1);
+    }
     sfaInfo.scaleValue = *opParamInfo_.scaleValue;
     sfaInfo.pageAttentionFlag = (kvStorageMode_ == KvStorageMode::PAGE_ATTENTION);
     sfaInfo.blockSize = blockSize_;

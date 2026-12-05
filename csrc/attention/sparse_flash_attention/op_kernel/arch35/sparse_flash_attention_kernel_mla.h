@@ -46,7 +46,8 @@ public:
     __aicore__ inline void Init(__gm__ uint8_t *query, __gm__ uint8_t *key, __gm__ uint8_t *value,
                                 __gm__ uint8_t *sparseIndices, __gm__ uint8_t *actualSeqLengthsQ,
                                 __gm__ uint8_t *actualSeqLengths, __gm__ uint8_t *blockTable, __gm__ uint8_t *queryRope,
-                                __gm__ uint8_t *keyRope, __gm__ uint8_t *attentionOut, __gm__ uint8_t *softmaxMax,
+                                __gm__ uint8_t *keyRope, __gm__ uint8_t *key2, __gm__ uint8_t *sparseIndices2,
+                                __gm__ uint8_t *blockTable2, __gm__ uint8_t *attentionOut, __gm__ uint8_t *softmaxMax,
                                 __gm__ uint8_t *softmaxSum, __gm__ uint8_t *workspace,
                                 const SparseFlashAttentionTilingDataMla *__restrict tiling, __gm__ uint8_t *gmTiling,
                                 TPipe *tPipe);
@@ -58,8 +59,9 @@ private:
                                             __gm__ uint8_t *queryRope, __gm__ uint8_t *keyRope,
                                             __gm__ uint8_t *sparseIndices, __gm__ uint8_t *blockTable,
                                             __gm__ uint8_t *actualSeqLengthsQ, __gm__ uint8_t *actualSeqLengths,
-                                            __gm__ uint8_t *softmaxMax, __gm__ uint8_t *softmaxSum,
-                                            __gm__ uint8_t *workspace,
+                                            __gm__ uint8_t *key2, __gm__ uint8_t *sparseIndices2,
+                                            __gm__ uint8_t *blockTable2, __gm__ uint8_t *softmaxMax,
+                                            __gm__ uint8_t *softmaxSum, __gm__ uint8_t *workspace,
                                             const SparseFlashAttentionTilingDataMla *__restrict tiling, TPipe *tPipe);
     __aicore__ inline void InitLocalBuffer();
     __aicore__ inline void InitMMResBuf(__gm__ uint8_t *workspace);
@@ -70,6 +72,7 @@ private:
     __aicore__ inline void InitUniqueConstInfo();
     __aicore__ inline void ComputeAxisIdxByBnAndGs1(int64_t bnIndex, int64_t gS1Index, RunParamStr &runParam);
     __aicore__ inline void InitUniqueRunInfo(const RunParamStr &runParam, RunInfo &runInfo);
+    __aicore__ inline uint32_t CompactDualBankRows(int64_t queryRow, uint32_t request, int64_t kvLength);
 
     __aicore__ inline void InitCalcParamsEach();
     __aicore__ inline uint64_t GetBalanceActualSeqLengths(GlobalTensor<int32_t> &actualSeqLengths, uint32_t bIdx);
@@ -97,6 +100,9 @@ private:
 
     GlobalTensor<int32_t> actualSeqLengthsQGm;
     GlobalTensor<int32_t> sparseIndicesGm;
+    GlobalTensor<int32_t> windowIndicesGm;
+    GlobalTensor<int32_t> prefixTableGm;
+    GlobalTensor<int32_t> currentTableGm;
     uint32_t usedCoreNum = 0U;
 
     GlobalTensor<int32_t> oriTopkLengthGm;
@@ -123,9 +129,10 @@ template <typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType>::Init(
     __gm__ uint8_t *query, __gm__ uint8_t *key, __gm__ uint8_t *value, __gm__ uint8_t *sparseIndices,
     __gm__ uint8_t *actualSeqLengthsQ, __gm__ uint8_t *actualSeqLengths, __gm__ uint8_t *blockTable,
-    __gm__ uint8_t *queryRope, __gm__ uint8_t *keyRope, __gm__ uint8_t *attentionOut, __gm__ uint8_t *softmaxMax,
-    __gm__ uint8_t *softmaxSum, __gm__ uint8_t *workspace, const SparseFlashAttentionTilingDataMla *__restrict tiling,
-    __gm__ uint8_t *gmTiling, TPipe *tPipe)
+    __gm__ uint8_t *queryRope, __gm__ uint8_t *keyRope, __gm__ uint8_t *key2, __gm__ uint8_t *sparseIndices2,
+    __gm__ uint8_t *blockTable2, __gm__ uint8_t *attentionOut, __gm__ uint8_t *softmaxMax, __gm__ uint8_t *softmaxSum,
+    __gm__ uint8_t *workspace, const SparseFlashAttentionTilingDataMla *__restrict tiling, __gm__ uint8_t *gmTiling,
+    TPipe *tPipe)
 {
     fa_base_matmul::idCounterNum = 0;
     constInfo.subBlockIdx = GetSubBlockIdx();
@@ -151,6 +158,7 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
         constInfo.s1Size = this->sharedParams.s1Size;
         constInfo.dSizeV = 512;
         constInfo.needInit = this->sharedParams.needInit;
+        constInfo.poolPages2 = this->sharedParams.poolPages2;
         constInfo.returnSoftmaxLse = this->sharedParams.returnSoftmaxLse;
     }
     vecBlock.CleanOutput(attentionOut, softmaxMax, softmaxSum, constInfo);
@@ -169,7 +177,8 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
     }
     this->ComputeConstexpr();
     this->InitGlobalBuffer(query, key, value, queryRope, keyRope, sparseIndices, blockTable, actualSeqLengthsQ,
-                           actualSeqLengths, softmaxMax, softmaxSum, workspace, tiling, tPipe);  // gm设置
+                           actualSeqLengths, key2, sparseIndices2, blockTable2, softmaxMax, softmaxSum, workspace,
+                           tiling, tPipe);  // gm设置
     this->InitCalcParamsEach();
     this->InitLocalBuffer();
 }
@@ -312,9 +321,9 @@ template <typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType>::InitGlobalBuffer(
     __gm__ uint8_t *query, __gm__ uint8_t *key, __gm__ uint8_t *value, __gm__ uint8_t *queryRope,
     __gm__ uint8_t *keyRope, __gm__ uint8_t *sparseIndices, __gm__ uint8_t *blockTable,
-    __gm__ uint8_t *actualSeqLengthsQ, __gm__ uint8_t *actualSeqLengths, __gm__ uint8_t *softmaxMax,
-    __gm__ uint8_t *softmaxSum, __gm__ uint8_t *workspace, const SparseFlashAttentionTilingDataMla *__restrict tiling,
-    TPipe *tPipe)
+    __gm__ uint8_t *actualSeqLengthsQ, __gm__ uint8_t *actualSeqLengths, __gm__ uint8_t *key2,
+    __gm__ uint8_t *sparseIndices2, __gm__ uint8_t *blockTable2, __gm__ uint8_t *softmaxMax, __gm__ uint8_t *softmaxSum,
+    __gm__ uint8_t *workspace, const SparseFlashAttentionTilingDataMla *__restrict tiling, TPipe *tPipe)
 {
     if (actualSeqLengthsQ != nullptr) {
         actualSeqQlenAddr = (__gm__ int32_t *)actualSeqLengthsQ;
@@ -324,7 +333,12 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
     }
 
     sparseIndicesGm.SetGlobalBuffer((__gm__ int32_t *)sparseIndices);
-    vecBlock.InitGlobalBuffer(key, value, keyRope, sparseIndices, blockTable, softmaxMax, softmaxSum);
+    if (constInfo.poolPages2 != 0) {
+        windowIndicesGm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t *>(sparseIndices2));
+        prefixTableGm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t *>(blockTable));
+        currentTableGm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t *>(blockTable2));
+    }
+    vecBlock.InitGlobalBuffer(key, value, keyRope, sparseIndices, blockTable, key2, softmaxMax, softmaxSum);
     cubeBlock.InitCubeInput(key, keyRope, sparseIndices, blockTable, actualSeqLengthsQ, constInfo);
 }
 
@@ -412,6 +426,9 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
     constInfo.dSizeNope = 512;
     constInfo.tileSize = sharedParams.tileSize;
     constInfo.sparseBlockCount = sharedParams.sparseBlockCount;
+    constInfo.maxBlockNumPerBatch2 = sharedParams.maxBlockNumPerBatch2;
+    constInfo.poolPages1 = sharedParams.poolPages1;
+    constInfo.poolPages2 = sharedParams.poolPages2;
     constInfo.sparseBlockSize = 1;
     constInfo.cmpRatio = sharedParams.cmpRatio;
     constInfo.oriWinLeft = sharedParams.oriWinLeft;
@@ -455,9 +472,9 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
     }
     if ASCEND_IS_AIV {
         constInfo.softmaxScale = sharedParams.softmaxScale;
-        constInfo.oriBlockSize = sharedParams.oriBlockSize;
-        constInfo.oriMaxBlockNumPerBatch = sharedParams.oriMaxBlockNumPerBatch;
     }
+    constInfo.oriBlockSize = sharedParams.oriBlockSize;
+    constInfo.oriMaxBlockNumPerBatch = sharedParams.oriMaxBlockNumPerBatch;
 
     InitUniqueConstInfo();
 }
@@ -479,6 +496,38 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
     }
 
     ProcessMainLoop();
+}
+
+template <typename CubeBlockType, typename VecBlockType>
+__aicore__ inline uint32_t SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType>::CompactDualBankRows(
+    int64_t queryRow, uint32_t request, int64_t kvLength)
+{
+    // Cube needs the exact S2 size. Each vector subcore also keeps the resolved
+    // rows in UB for its portion of the gather. Both use the same validity test.
+    uint32_t count = 0;
+    const uint32_t pageSize = constInfo.oriBlockSize;
+    for (uint32_t bank = 0; bank < 2; ++bank) {
+        const uint32_t width = bank == 0 ? kSfaDualBankTopK : kSfaDualBankWindow;
+        const uint32_t tableWidth = bank == 0 ? constInfo.oriMaxBlockNumPerBatch : constInfo.maxBlockNumPerBatch2;
+        const uint32_t pages = bank == 0 ? constInfo.poolPages1 : constInfo.poolPages2;
+        const auto indices = bank == 0 ? sparseIndicesGm[queryRow * width] : windowIndicesGm[queryRow * width];
+        const auto table = bank == 0 ? prefixTableGm[static_cast<int64_t>(request) * tableWidth]
+                                     : currentTableGm[static_cast<int64_t>(request) * tableWidth];
+        for (uint32_t i = 0; i < width; ++i) {
+            const int32_t index = indices.GetValue(i);
+            if (index < 0 || index >= kvLength) continue;
+            const uint32_t logicalPage = static_cast<uint32_t>(index) / pageSize;
+            if (logicalPage >= tableWidth) continue;
+            const int32_t pageId = table.GetValue(logicalPage);
+            if (pageId < 0 || static_cast<uint32_t>(pageId) >= pages) continue;
+            if ASCEND_IS_AIV {
+                const int64_t row = static_cast<int64_t>(pageId) * pageSize + index % pageSize;
+                vecBlock.StoreDualBankRow(count, static_cast<int32_t>(bank == 0 ? row : -row - 2));
+            }
+            ++count;
+        }
+    }
+    return count;
 }
 
 template <typename CubeBlockType, typename VecBlockType>
@@ -560,8 +609,16 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
                     ComputeParamS1<TEMPLATE_INTF_ARGS>(runParam, this->constInfo, gS1Index, this->actualSeqQlenAddr);
                 // s1和s2有任意一个不需要算, 则continue, 如果是当前核最后一次循环，则补充计算taskIdx+2的部分
                 bool s2NoNeedCalc = ComputeS2LoopInfo<TEMPLATE_INTF_ARGS>(runParam, this->constInfo);
-                if (!s1NoNeedCalc && !s2NoNeedCalc && constInfo.sparseMode == 0 &&
-                    (sharedParams.returnSoftmaxLse || constInfo.packedKvBytes != 0)) {
+                if (!s1NoNeedCalc && !s2NoNeedCalc && constInfo.poolPages2 != 0) {
+                    const int64_t queryOffset = runParam.boIdx == 0 ? 0 : actualSeqQlenAddr[runParam.boIdx - 1];
+                    const uint32_t count =
+                        CompactDualBankRows(queryOffset + runParam.s1oIdx, runParam.boIdx, runParam.actualS2Size);
+                    runParam.s2LineEndIdx = count;
+                    runParam.kvLoopEndIdx = (count + constInfo.s2BaseSize - 1) / constInfo.s2BaseSize;
+                    runParam.s2LoopEndIdx = runParam.kvLoopEndIdx;
+                    s2NoNeedCalc = count == 0;
+                } else if (!s1NoNeedCalc && !s2NoNeedCalc && constInfo.sparseMode == 0 &&
+                           (sharedParams.returnSoftmaxLse || constInfo.packedKvBytes != 0)) {
                     // Valid indices form a prefix. DCP can leave fewer selected
                     // tokens than min(local KV length, sparse index capacity).
                     int64_t queryOffset = runParam.boIdx * constInfo.s1Size;

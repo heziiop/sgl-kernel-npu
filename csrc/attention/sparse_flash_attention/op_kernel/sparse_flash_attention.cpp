@@ -63,7 +63,8 @@ using namespace AscendC;
                                       BaseApi::SFAVectorService<__VA_ARGS__>>::type;                                \
         templateClass<CubeBlockType, VecBlockType> op;                                                              \
         op.Init(query, key, value, sparseIndices, actualSeqLengthsQuery, actualSeqLengthsKV, blocktable, queryRope, \
-                keyRope, attentionOut, softmaxMax, softmaxSum, user, nullptr, tiling, &tPipe);                      \
+                keyRope, key2, sparseIndices2, blocktable2, attentionOut, softmaxMax, softmaxSum, user, nullptr,    \
+                tiling, &tPipe);                                                                                    \
         op.Process();                                                                                               \
     } while (0)
 #else
@@ -86,7 +87,8 @@ using namespace AscendC;
         }                                                                                                           \
         const tilingdataClass *__restrict tilingData = &tiling_data_in;                                             \
         op.Init(query, key, value, sparseIndices, actualSeqLengthsQuery, actualSeqLengthsKV, blocktable, queryRope, \
-                keyRope, attentionOut, softmaxMax, softmaxSum, user, tilingData, tiling, &tPipe);                   \
+                keyRope, key2, sparseIndices2, blocktable2, attentionOut, softmaxMax, softmaxSum, user, tilingData, \
+                tiling, &tPipe);                                                                                    \
         op.Process();                                                                                               \
     } while (0)
 #endif
@@ -107,6 +109,7 @@ template <int flash_decode, int page_attention, int layout_t, int kv_layout_t, i
 __aicore__ inline void RunSparseFlashAttention(GM_ADDR query, GM_ADDR key, GM_ADDR value, GM_ADDR sparseIndices,
                                                GM_ADDR blocktable, GM_ADDR actualSeqLengthsQuery,
                                                GM_ADDR actualSeqLengthsKV, GM_ADDR queryRope, GM_ADDR keyRope,
+                                               GM_ADDR key2, GM_ADDR sparseIndices2, GM_ADDR blocktable2,
                                                GM_ADDR attentionOut, GM_ADDR softmaxMax, GM_ADDR softmaxSum,
                                                GM_ADDR workspace, GM_ADDR tiling)
 {
@@ -137,8 +140,9 @@ __aicore__ inline void RunSparseFlashAttention(GM_ADDR query, GM_ADDR key, GM_AD
 
 extern "C" __global__ __aicore__ void sgl_sparse_flash_attention(
     GM_ADDR query, GM_ADDR key, GM_ADDR value, GM_ADDR sparseIndices, GM_ADDR blocktable, GM_ADDR actualSeqLengthsQuery,
-    GM_ADDR actualSeqLengthsKV, GM_ADDR queryRope, GM_ADDR keyRope, GM_ADDR attentionOut, GM_ADDR softmaxMax,
-    GM_ADDR softmaxSum, GM_ADDR workspace, GM_ADDR tiling)
+    GM_ADDR actualSeqLengthsKV, GM_ADDR queryRope, GM_ADDR keyRope, GM_ADDR key2, GM_ADDR sparseIndices2,
+    GM_ADDR blocktable2, GM_ADDR attentionOut, GM_ADDR softmaxMax, GM_ADDR softmaxSum, GM_ADDR workspace,
+    GM_ADDR tiling)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
     // Register the tiling struct so the framework records its size, then read
@@ -152,7 +156,7 @@ extern "C" __global__ __aicore__ void sgl_sparse_flash_attention(
 #define SFA_RUN(page, layout, kvLayout, mode, split, dtype)                                                          \
     RunSparseFlashAttention<0, page, layout, kvLayout, mode, split, dtype>(                                          \
         query, key, value, sparseIndices, blocktable, actualSeqLengthsQuery, actualSeqLengthsKV, queryRope, keyRope, \
-        attentionOut, softmaxMax, softmaxSum, workspace, tiling)
+        key2, sparseIndices2, blocktable2, attentionOut, softmaxMax, softmaxSum, workspace, tiling)
 #define SFA_CASE(base, page, layout, kvLayout)                \
     case (base):                                              \
     case (base) + (1U << 10):                                 \

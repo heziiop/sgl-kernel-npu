@@ -83,7 +83,12 @@ public:
                                        __gm__ uint8_t *softmaxSum, ConstInfo &constInfo);
     __aicore__ inline void InitGlobalBuffer(__gm__ uint8_t *key, __gm__ uint8_t *value, __gm__ uint8_t *keyRope,
                                             __gm__ uint8_t *sparseIndices, __gm__ uint8_t *blockTable,
-                                            __gm__ uint8_t *softmaxMax, __gm__ uint8_t *softmaxSum);
+                                            __gm__ uint8_t *key2, __gm__ uint8_t *softmaxMax,
+                                            __gm__ uint8_t *softmaxSum);
+    __aicore__ inline void StoreDualBankRow(uint32_t slot, int32_t row)
+    {
+        dualBankRows.Get<int32_t>().SetValue(slot, row);
+    }
     __aicore__ inline void InitOutputSingleCore(ConstInfo &constInfo);
     __aicore__ inline void ProcessVec0(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD> &outputL1,
                                        Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD> &v0ResGm,
@@ -137,6 +142,7 @@ private:
     GlobalTensor<KV_T> keyGm;
     GlobalTensor<KV_T> keyRopeGm;
     GlobalTensor<uint8_t> packedKvGm;
+    GlobalTensor<uint8_t> packedKvGm2;
     GlobalTensor<int32_t> sparseIndicesGm;
     GlobalTensor<int32_t> blockTableGm;
     GlobalTensor<int32_t> cuSeqlensQGm;
@@ -150,6 +156,7 @@ private:
     TQue<QuePosition::VECOUT, 1> stage1OutQue[2];  // 2份表示可能存在pingpong
     TBuf<> stage0OutBuf[2];
     TBuf<> packedKvBuf[2];
+    TBuf<> dualBankRows;
     TEventID packedVToMte3;
     TBuf<> stage2OutBuf;
     TEventID mte3ToVAttnOutId;  // 存放MTE3_V的eventId, 用于V2 attentionOut拷出阶段的同步
@@ -307,11 +314,25 @@ SFAVectorService<TEMPLATE_ARGS>::CopyInPackedKv(LocalTensor<uint8_t> kvInUb, int
     const DataCopyExtParams copy{1, rowBytes, 0, 0, 0};
     const DataCopyPadExtParams<uint8_t> pad{true, 0, static_cast<uint8_t>(rightPadding), 0};
     uint32_t copied = 0;
-    int64_t offsets[] = {GetkeyOffset(token0Idx, runInfo, constInfo), GetkeyOffset(token1Idx, runInfo, constInfo)};
-    for (int64_t offset : offsets) {
-        if (offset >= 0) {
-            DataCopyPad(kvInUb[(startRow + copied) * packedKvStride], packedKvGm[offset * rowBytes], copy, pad);
+    const int64_t tokens[] = {token0Idx, token1Idx};
+    for (const int64_t token : tokens) {
+        if (token == -1) continue;
+        if (constInfo.poolPages2 != 0) {
+            // Negative tags below -1 address the current bank.
+            const int64_t offset = token < 0 ? -token - 2 : token;
+            const auto dst = kvInUb[(startRow + copied) * packedKvStride];
+            if (token < 0) {
+                DataCopyPad(dst, packedKvGm2[offset * rowBytes], copy, pad);
+            } else {
+                DataCopyPad(dst, packedKvGm[offset * rowBytes], copy, pad);
+            }
             ++copied;
+        } else {
+            const int64_t offset = GetkeyOffset(token, runInfo, constInfo);
+            if (offset >= 0) {
+                DataCopyPad(kvInUb[(startRow + copied) * packedKvStride], packedKvGm[offset * rowBytes], copy, pad);
+                ++copied;
+            }
         }
     }
     return copied;
@@ -499,7 +520,14 @@ SFAVectorService<TEMPLATE_ARGS>::ProcessSparseKv(Buffer<BufferType::L1, SyncType
         }
         WaitFlag<HardEvent::MTE3_MTE2>(mte3ToMte2[pingPong]);
         while (dealRow < Min(16, sparseCalSize) && s2 < sparseS2End) {  // 拷贝满16行或者遇到-1
-            GetRealCmpS2Idx(token0Idx, token1Idx, s2, runInfo, constInfo);
+            if (constInfo.poolPages2 != 0) {
+                const int64_t base = runInfo.s2LoopCount * constInfo.s2BaseSize;
+                const auto rows = dualBankRows.Get<int32_t>();
+                token0Idx = rows.GetValue(base + s2);
+                token1Idx = s2 + 1 < sparseS2End ? rows.GetValue(base + s2 + 1) : -1;
+            } else {
+                GetRealCmpS2Idx(token0Idx, token1Idx, s2, runInfo, constInfo);
+            }
             s2 += 2;  // 每次搬运2行
             if (token0Idx == -1 && token1Idx == -1) {
                 meetEnd = true;
@@ -700,6 +728,9 @@ SFAVectorService<TEMPLATE_ARGS>::InitOutputSingleCore(ConstInfo &constInfo)
 
     if (coreNum != 0) {
         uint64_t singleCoreSize = (totalOutputSize + (CV_RATIO * coreNum) - 1) / (CV_RATIO * coreNum);
+        if (constInfo.poolPages2 != 0) {
+            singleCoreSize = (singleCoreSize + 15) / 16 * 16;
+        }
         uint64_t tailSize = totalOutputSize - constInfo.aivIdx * singleCoreSize;
         uint64_t singleInitOutputSize = tailSize < singleCoreSize ? tailSize : singleCoreSize;
         if (constInfo.aivIdx * singleCoreSize < totalOutputSize && singleInitOutputSize > 0) {
@@ -717,6 +748,9 @@ SFAVectorService<TEMPLATE_ARGS>::InitOutputSingleCore(ConstInfo &constInfo)
         }
         if (coreNum != 0 && totalReturnSoftmaxSize > 0) {
             uint64_t singleCoreSoftmaxSize = (totalReturnSoftmaxSize + (CV_RATIO * coreNum) - 1) / (CV_RATIO * coreNum);
+            if (constInfo.poolPages2 != 0) {
+                singleCoreSoftmaxSize = (singleCoreSoftmaxSize + 7) / 8 * 8;
+            }
             uint64_t tailSoftmaxSize = totalReturnSoftmaxSize - constInfo.aivIdx * singleCoreSoftmaxSize;
             uint64_t singleInitSoftmaxSize =
                 tailSoftmaxSize < singleCoreSoftmaxSize ? tailSoftmaxSize : singleCoreSoftmaxSize;
@@ -746,10 +780,11 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>:
 
 TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>::InitGlobalBuffer(
     __gm__ uint8_t *key, __gm__ uint8_t *value, __gm__ uint8_t *keyRope, __gm__ uint8_t *sparseIndices,
-    __gm__ uint8_t *blockTable, __gm__ uint8_t *softmaxMax, __gm__ uint8_t *softmaxSum)
+    __gm__ uint8_t *blockTable, __gm__ uint8_t *key2, __gm__ uint8_t *softmaxMax, __gm__ uint8_t *softmaxSum)
 {
     if constexpr (kPackedKv) {
         packedKvGm.SetGlobalBuffer(key);
+        if (key2 != nullptr) packedKvGm2.SetGlobalBuffer(key2);
     } else {
         keyGm.SetGlobalBuffer((__gm__ KV_T *)key);
         keyRopeGm.SetGlobalBuffer((__gm__ KV_T *)keyRope);
@@ -834,6 +869,9 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>:
     if constexpr (kPackedKv) {
         tPipe->InitBuffer(packedKvBuf[0], packedKvStride * 16);
         tPipe->InitBuffer(packedKvBuf[1], packedKvStride * 16);
+        if (constInfo.poolPages2 != 0) {
+            tPipe->InitBuffer(dualBankRows, kSfaDualBankCapacity * sizeof(int32_t));
+        }
         packedVToMte3 = GetTPipePtr()->AllocEventID<HardEvent::V_MTE3>();
     }
 
@@ -869,6 +907,9 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>:
     sharedParams.s1Size = sparseAttnSharedkvBaseParams.qSeqSize;
     sharedParams.s2Size = sparseAttnSharedkvBaseParams.seqSize;
     sharedParams.sparseBlockCount = sparseAttnSharedkvBaseParams.sparseBlockCount;
+    sharedParams.maxBlockNumPerBatch2 = sparseAttnSharedkvBaseParams.maxBlockNumPerBatch2;
+    sharedParams.poolPages1 = sparseAttnSharedkvBaseParams.poolPages1;
+    sharedParams.poolPages2 = sparseAttnSharedkvBaseParams.poolPages2;
     sharedParams.cmpRatio = 1;  // 走sparse， 但不压缩
     sharedParams.oriMaskMode = sparseAttnSharedkvBaseParams.sparseMode;
     sharedParams.oriWinLeft = -1;
@@ -952,12 +993,14 @@ public:
     {}
     __aicore__ inline void InitGlobalBuffer(__gm__ uint8_t *key, __gm__ uint8_t *value, __gm__ uint8_t *keyRope,
                                             __gm__ uint8_t *sparseIndices, __gm__ uint8_t *blockTable,
-                                            __gm__ uint8_t *softmaxMax, __gm__ uint8_t *softmaxSum)
+                                            __gm__ uint8_t *key2, __gm__ uint8_t *softmaxMax,
+                                            __gm__ uint8_t *softmaxSum)
     {}
     __aicore__ inline void InitVecBlock(TPipe *pipe, const SparseFlashAttentionTilingDataMla *__restrict tiling,
                                         CVSharedParams &sharedParams, int32_t aicIdx, uint8_t subBlockIdx,
                                         __gm__ uint8_t *actualSeqLengthsQ, __gm__ uint8_t *actualSeqLengths) {};
     __aicore__ inline void InitLocalBuffer(TPipe *pipe, ConstInfo &constInfo) {}
+    __aicore__ inline void StoreDualBankRow(uint32_t, int32_t) {}
     __aicore__ inline void ProcessVec1(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD> &outputBuf,
                                        Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH> &bmm1ResBuf,
                                        RunInfo &runInfo, ConstInfo &constInfo)

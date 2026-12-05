@@ -16,6 +16,9 @@ constexpr uint32_t kSfaPackedKvScaleOffset = kSfaPackedKvLatentDim + kSfaPackedK
 constexpr uint32_t kSfaPackedKvScaleBytes = kSfaPackedKvLatentDim / kSfaPackedKvQuantBlockSize * sizeof(float);
 constexpr uint32_t kSfaPackedKvBytes = kSfaPackedKvScaleOffset + kSfaPackedKvScaleBytes;
 constexpr uint32_t kSfaPackedKvNoRopeBytes = kSfaPackedKvLatentDim + kSfaPackedKvScaleBytes;
+constexpr uint32_t kSfaDualBankTopK = 2048;
+constexpr uint32_t kSfaDualBankWindow = 128;
+constexpr uint32_t kSfaDualBankCapacity = kSfaDualBankTopK + kSfaDualBankWindow;
 
 // These device-side POD types mirror the serialized layout produced by the
 // host-side BEGIN_TILING_DATA_DEF declarations. Keep their field order in sync.
@@ -41,6 +44,9 @@ struct alignas(8) SparseFlashAttentionBaseParamsMla {
     uint32_t isActualLenDimsKVNull;
     uint32_t dispatchKey;
     uint32_t packedKvBytes;
+    uint32_t maxBlockNumPerBatch2;
+    uint32_t poolPages1;
+    uint32_t poolPages2;
 };
 
 struct alignas(8) SparseFlashAttentionSingleCoreParamsMla {
@@ -71,9 +77,9 @@ struct alignas(8) SparseFlashAttentionTilingDataMla {
     SparseFlashAttentionInnerSplitParams innerSplitParams;
 };
 
-static_assert(sizeof(SparseFlashAttentionBaseParamsMla) == 112);
+static_assert(sizeof(SparseFlashAttentionBaseParamsMla) == 120);
 static_assert(sizeof(SparseFlashAttentionSplitKVParamsMla) == 16);
 static_assert(sizeof(SparseFlashAttentionSingleCoreParamsMla) == 8);
-static_assert(sizeof(SparseFlashAttentionTilingDataMla) == 152);
+static_assert(sizeof(SparseFlashAttentionTilingDataMla) == 160);
 
 #endif  // SGL_KERNEL_NPU_SPARSE_FLASH_ATTENTION_TILING_DATA_H
